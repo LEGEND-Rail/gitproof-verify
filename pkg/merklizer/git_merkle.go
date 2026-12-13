@@ -1,52 +1,22 @@
 package merklizer
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"github.com/legendrail/gitproof-verify/pkg/gitenv"
 	"sort"
 	"strings"
-
-	"github.com/legendrail/gitproof-verify/pkg/gitenv"
-)
-
-const (
-	DomainGitLeaf = "gitproof.leaf.v1"
-	DomainRoot    = "gitproof.root.v1"
 )
 
 // GitFileLeaf represents a single file's cryptographic commitment in the tree.
 type GitFileLeaf struct {
-	Mode     string // e.g. "100644"
-	Type     string // "blob"
-	Object   string // git blob hash
-	Path     string // relative repo path
+	Mode     string
+	Type     string
+	Object   string
+	Path     string
 	LeafHash [32]byte
-}
-
-// ComputeGitFileLeaf computes a deterministic RFC 6962 leaf hash for a repository file.
-func ComputeGitFileLeaf(mode, objectType, objectHash, path string) GitFileLeaf {
-	h := sha256.New()
-	h.Write([]byte(DomainGitLeaf))
-	h.Write([]byte{0x00})
-	h.Write([]byte(mode))
-	h.Write([]byte{0x00})
-	h.Write([]byte(objectType))
-	h.Write([]byte{0x00})
-	h.Write([]byte(objectHash))
-	h.Write([]byte{0x00})
-	h.Write([]byte(path))
-
-	inner := h.Sum(nil)
-	leafHash := HashLeaf(inner)
-
-	return GitFileLeaf{
-		Mode:     mode,
-		Type:     objectType,
-		Object:   objectHash,
-		Path:     path,
-		LeafHash: leafHash,
-	}
 }
 
 // TreeProvenance contains the deterministic Merkle root and leaves computed over a Git commit tree.
@@ -55,104 +25,139 @@ type TreeProvenance struct {
 	TreeHash          string
 	Leaves            []GitFileLeaf
 	TreeMerkleRoot    [32]byte
-	OverallMerkleRoot [32]byte // Binds TreeMerkleRoot with author, committer, and parent metadata
+	OverallMerkleRoot [32]byte
+}
+
+func gmB32Slice(arg0 [32]byte) []byte {
+	return arg0[:]
+}
+func gmStrBytes(arg0 string) []byte {
+	return []byte(arg0)
+}
+func gmExecAsRunner(arg0 gitenv.ExecRunner) gitenv.GitRunner {
+	return gitenv.GitRunner(arg0)
+}
+
+const DomainGitLeaf = "gitproof.leaf.v1"
+const DomainRoot = "gitproof.root.v1"
+
+// ComputeGitFileLeaf computes a deterministic RFC 6962 leaf hash for a repository file.
+func ComputeGitFileLeaf(mode string, objectType string, objectHash string, path string) GitFileLeaf {
+	buf := bytes.Buffer{}
+	_ = buf
+	nul := byte(0)
+	_ = nul
+	_, _ = (&buf).WriteString(DomainGitLeaf)
+	_ = (&buf).WriteByte(nul)
+	_, _ = (&buf).WriteString(mode)
+	_ = (&buf).WriteByte(nul)
+	_, _ = (&buf).WriteString(objectType)
+	_ = (&buf).WriteByte(nul)
+	_, _ = (&buf).WriteString(objectHash)
+	_ = (&buf).WriteByte(nul)
+	_, _ = (&buf).WriteString(path)
+	inner := (&buf).Bytes()
+	_ = inner
+	leafHash := HashLeaf(inner)
+	_ = leafHash
+	return GitFileLeaf{Mode: mode, Type: objectType, Object: objectHash, Path: path, LeafHash: leafHash}
 }
 
 // ComputeTreeProvenance traverses the Git tree at commitHash and computes the bit-for-bit Merkle root.
-func ComputeTreeProvenance(ctx context.Context, runner gitenv.GitRunner, repoRoot, commitHash string) (*TreeProvenance, error) {
-	if runner == nil {
-		runner = gitenv.ExecRunner{}
+func ComputeTreeProvenance(ctx context.Context, runnerIn gitenv.GitRunner, repoRoot string, commitHash string) (*TreeProvenance, error) {
+	runner := func() gitenv.GitRunner {
+		if runnerIn == nil {
+			er := gitenv.ExecRunner{}
+			_ = er
+			return gmExecAsRunner(er)
+		}
+		return runnerIn
+	}()
+	_ = runner
+	actualCommit, cerr := runner.RunGit(ctx, repoRoot, "rev-parse", commitHash)
+	_ = actualCommit
+	_ = cerr
+	if cerr != nil {
+		return nil, fmt.Errorf("merklizer: failed to resolve commit %s: %w", commitHash, cerr)
 	}
-
-	// 1. Resolve commit and tree hash
-	actualCommit, err := runner.RunGit(ctx, repoRoot, "rev-parse", commitHash)
-	if err != nil {
-		return nil, fmt.Errorf("merklizer: failed to resolve commit %s: %w", commitHash, err)
+	treeHash, terr := runner.RunGit(ctx, repoRoot, "rev-parse", fmt.Sprintf("%s^{tree}", actualCommit))
+	_ = treeHash
+	_ = terr
+	if terr != nil {
+		return nil, fmt.Errorf("merklizer: failed to resolve tree for %s: %w", actualCommit, terr)
 	}
-
-	treeHash, err := runner.RunGit(ctx, repoRoot, "rev-parse", fmt.Sprintf("%s^{tree}", actualCommit))
-	if err != nil {
-		return nil, fmt.Errorf("merklizer: failed to resolve tree for %s: %w", actualCommit, err)
+	lsOutput, lerr := runner.RunGit(ctx, repoRoot, "ls-tree", "-r", "-z", treeHash)
+	_ = lsOutput
+	_ = lerr
+	if lerr != nil {
+		return nil, fmt.Errorf("merklizer: ls-tree failed: %w", lerr)
 	}
-
-	// 2. List all objects recursively: git ls-tree -r -z <treeHash>
-	lsOutput, err := runner.RunGit(ctx, repoRoot, "ls-tree", "-r", "-z", treeHash)
-	if err != nil {
-		return nil, fmt.Errorf("merklizer: ls-tree failed: %w", err)
-	}
-
-	var leaves []GitFileLeaf
-	if len(lsOutput) > 0 {
+	leaves := make([]GitFileLeaf, 0)
+	_ = leaves
+	if lsOutput != "" {
 		records := strings.Split(lsOutput, "\x00")
-		for _, rec := range records {
-			if len(strings.TrimSpace(rec)) == 0 {
-				continue
+		_ = records
+		for i, _hi1 := 0, len(records); i < _hi1; i++ {
+			recStr := records[i]
+			_ = recStr
+			if strings.TrimSpace(recStr) != "" {
+				tabParts := strings.SplitN(recStr, "\t", int(2))
+				_ = tabParts
+				if len(tabParts) == 2 {
+					path := tabParts[1]
+					_ = path
+					metaParts := strings.Fields(tabParts[0])
+					_ = metaParts
+					if len(metaParts) >= 3 {
+						leaf := ComputeGitFileLeaf(metaParts[0], metaParts[1], metaParts[2], path)
+						_ = leaf
+						leaves = append(leaves, leaf)
+					}
+				}
 			}
-			// Format: <mode> SP <type> SP <object> TAB <file>
-			tabParts := strings.SplitN(rec, "\t", 2)
-			if len(tabParts) != 2 {
-				continue
-			}
-			path := tabParts[1]
-			metaParts := strings.Fields(tabParts[0])
-			if len(metaParts) < 3 {
-				continue
-			}
-			mode := metaParts[0]
-			objType := metaParts[1]
-			objHash := metaParts[2]
-
-			leaf := ComputeGitFileLeaf(mode, objType, objHash, path)
-			leaves = append(leaves, leaf)
 		}
 	}
-
-	// Sort leaves strictly in lexicographical order by Path
-	sort.Slice(leaves, func(i, j int) bool {
-		return leaves[i].Path < leaves[j].Path
+	sortedLeaves := leaves
+	_ = sortedLeaves
+	sort.Slice(sortedLeaves, func(i int, j int) bool {
+		return sortedLeaves[int64(i)].Path < sortedLeaves[int64(j)].Path
 	})
-
-	var leafHashes [][32]byte
-	for _, l := range leaves {
-		leafHashes = append(leafHashes, l.LeafHash)
+	leafHashes := make([][32]byte, 0)
+	_ = leafHashes
+	for i, _hi2 := 0, len(sortedLeaves); i < _hi2; i++ {
+		leafHashes = append(leafHashes, sortedLeaves[i].LeafHash)
 	}
-
-	// If repository has no files (empty initial tree), generate sentinel root
-	var treeMerkleRoot [32]byte
+	treeMerkleRoot := [32]byte{}
+	_ = treeMerkleRoot
 	if len(leafHashes) == 0 {
-		h := sha256.New()
-		h.Write([]byte("gitproof.empty.tree.v1"))
-		copy(treeMerkleRoot[:], h.Sum(nil))
+		treeMerkleRoot = sha256.Sum256(gmStrBytes("gitproof.empty.tree.v1"))
 	} else {
-		root, err := ComputeRoot(leafHashes)
-		if err != nil {
-			return nil, fmt.Errorf("merklizer: failed to compute root: %w", err)
+		root, rerr := ComputeRoot(leafHashes)
+		_ = root
+		_ = rerr
+		if rerr != nil {
+			return nil, fmt.Errorf("merklizer: failed to compute root: %w", rerr)
 		}
 		treeMerkleRoot = root
 	}
-
-	// 3. Bind with Commit Metadata to form OverallMerkleRoot
-	// Reads commit log: author, committer, timestamps, parents
 	logFormat := "%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%P"
-	metaRaw, err := runner.RunGit(ctx, repoRoot, "log", "-1", fmt.Sprintf("--format=%s", logFormat), actualCommit)
-	if err != nil {
-		return nil, fmt.Errorf("merklizer: failed to read commit log for %s: %w", actualCommit, err)
+	_ = logFormat
+	metaRaw, merr := runner.RunGit(ctx, repoRoot, "log", "-1", fmt.Sprintf("--format=%s", logFormat), actualCommit)
+	_ = metaRaw
+	_ = merr
+	if merr != nil {
+		return nil, fmt.Errorf("merklizer: failed to read commit log for %s: %w", actualCommit, merr)
 	}
-
-	overallHasher := sha256.New()
-	overallHasher.Write([]byte(DomainRoot))
-	overallHasher.Write([]byte{0x00})
-	overallHasher.Write(treeMerkleRoot[:])
-	overallHasher.Write([]byte{0x00})
-	overallHasher.Write([]byte(metaRaw))
-	var overallRoot [32]byte
-	copy(overallRoot[:], overallHasher.Sum(nil))
-
-	return &TreeProvenance{
-		CommitHash:        actualCommit,
-		TreeHash:          treeHash,
-		Leaves:            leaves,
-		TreeMerkleRoot:    treeMerkleRoot,
-		OverallMerkleRoot: overallRoot,
-	}, nil
+	overallBuf := bytes.Buffer{}
+	_ = overallBuf
+	nul := byte(0)
+	_ = nul
+	_, _ = (&overallBuf).WriteString(DomainRoot)
+	_ = (&overallBuf).WriteByte(nul)
+	_, _ = (&overallBuf).Write(gmB32Slice(treeMerkleRoot))
+	_ = (&overallBuf).WriteByte(nul)
+	_, _ = (&overallBuf).WriteString(metaRaw)
+	overallRoot := sha256.Sum256((&overallBuf).Bytes())
+	_ = overallRoot
+	return &TreeProvenance{CommitHash: actualCommit, TreeHash: treeHash, Leaves: sortedLeaves, TreeMerkleRoot: treeMerkleRoot, OverallMerkleRoot: overallRoot}, nil
 }

@@ -243,3 +243,108 @@ func TestParseVerified_InvalidToken(t *testing.T) {
 		t.Errorf("expected error for invalid token in Verify")
 	}
 }
+
+func TestVerifyTSAAtGenTime_PointInTimeLTV(t *testing.T) {
+	genTime := time.Date(2020, 5, 1, 12, 0, 0, 0, time.UTC)
+
+	rootKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("root keygen: %v", err)
+	}
+	rootTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(100),
+		Subject:               pkix.Name{CommonName: "Historical Root CA"},
+		NotBefore:             genTime.Add(-365 * 24 * time.Hour),
+		NotAfter:              genTime.Add(365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatalf("create root cert: %v", err)
+	}
+	rootCert, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatalf("parse root cert: %v", err)
+	}
+
+	interKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("inter keygen: %v", err)
+	}
+	interTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(101),
+		Subject:               pkix.Name{CommonName: "Historical Intermediate CA"},
+		NotBefore:             genTime.Add(-30 * 24 * time.Hour),
+		NotAfter:              genTime.Add(30 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	interDER, err := x509.CreateCertificate(rand.Reader, interTmpl, rootCert, &interKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatalf("create inter cert: %v", err)
+	}
+	interCert, err := x509.ParseCertificate(interDER)
+	if err != nil {
+		t.Fatalf("parse inter cert: %v", err)
+	}
+
+	leafKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("leaf keygen: %v", err)
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(102),
+		Subject:      pkix.Name{CommonName: "Historical TSA Signer"},
+		NotBefore:    genTime.Add(-24 * time.Hour),
+		NotAfter:     genTime.Add(24 * time.Hour), // Expired years before time.Now()
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, interCert, &leafKey.PublicKey, interKey)
+	if err != nil {
+		t.Fatalf("create leaf cert: %v", err)
+	}
+	leafCert, err := x509.ParseCertificate(leafDER)
+	if err != nil {
+		t.Fatalf("parse leaf cert: %v", err)
+	}
+
+	roots := x509.NewCertPool()
+	roots.AddCert(rootCert)
+
+	// Valid at historical genTime despite being expired today
+	if err := VerifyTSAAtGenTime(leafCert, []*x509.Certificate{interCert}, roots, genTime); err != nil {
+		t.Fatalf("expected valid chain at genTime, got: %v", err)
+	}
+
+	// Invalid when checked outside the leaf certificate validity window
+	if err := VerifyTSAAtGenTime(leafCert, []*x509.Certificate{interCert}, roots, genTime.Add(72*time.Hour)); err == nil {
+		t.Fatalf("expected error when genTime is after leaf NotAfter")
+	}
+}
+
+func TestNew_CustomClientAndMockDefaults(t *testing.T) {
+	customHTTP := &http.Client{Timeout: 5 * time.Second}
+	client := New(Config{
+		URL:    "://invalid-url",
+		Client: customHTTP,
+	})
+	if _, err := client.Timestamp(context.Background(), []byte("payload")); err == nil {
+		t.Fatalf("expected error for malformed URL")
+	}
+
+	mock := &MockTimestamper{}
+	res, err := mock.Timestamp(context.Background(), []byte("payload"))
+	if err != nil {
+		t.Fatalf("unexpected mock error: %v", err)
+	}
+	if res.Authority != "Mock TSA Authority" {
+		t.Errorf("expected default Mock TSA Authority, got %q", res.Authority)
+	}
+	if res.Time.IsZero() {
+		t.Errorf("expected default non-zero FixedTime")
+	}
+}
