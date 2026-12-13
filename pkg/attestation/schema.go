@@ -61,15 +61,8 @@ type UnsignedRecord struct {
 
 // ToUnsigned converts an AttestationRecord into its pre-signature payload.
 func (a *AttestationRecord) ToUnsigned() UnsignedRecord {
-	return UnsignedRecord{
-		Version:      a.Version,
-		Repository:   a.Repository,
-		Authorship:   a.Authorship,
-		Notarization: a.Notarization,
-	}
+	return UnsignedRecord{Version: a.Version, Repository: a.Repository, Authorship: a.Authorship, Notarization: a.Notarization}
 }
-
-// MarshalIndent formats the attestation record into clean human-readable JSON.
 func (a *AttestationRecord) MarshalIndent() ([]byte, error) {
 	return json.MarshalIndent(a, "", "  ")
 }

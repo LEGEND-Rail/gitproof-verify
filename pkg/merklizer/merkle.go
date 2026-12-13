@@ -1,167 +1,189 @@
 package merklizer
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 )
 
-const (
-	// RFC 6962 Domain Separation Prefixes
-	LeafPrefix byte = 0x00
-	NodePrefix byte = 0x01
-)
+func mkB32Slice(arg0 [32]byte) []byte {
+	return arg0[:]
+}
 
-var (
-	ErrEmptyLeaves  = errors.New("merklizer: cannot compute root of empty leaf set")
-	ErrIndexBounds  = errors.New("merklizer: leaf index out of bounds")
-	ErrInvalidProof = errors.New("merklizer: invalid proof")
-)
+// RFC 6962 Domain Separation Prefixes
+const LeafPrefix byte = 0
+const NodePrefix byte = 1
 
-// HashNode computes keccak256 or sha256 of 0x01 || left || right following RFC 6962.
-func HashNode(left, right [32]byte) [32]byte {
-	h := sha256.New()
-	h.Write([]byte{NodePrefix})
-	h.Write(left[:])
-	h.Write(right[:])
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out
+var ErrEmptyLeaves error = errors.New("merklizer: cannot compute root of empty leaf set")
+var ErrIndexBounds error = errors.New("merklizer: leaf index out of bounds")
+var ErrInvalidProof error = errors.New("merklizer: invalid proof")
+
+// HashNode computes sha256 of 0x01 || left || right following RFC 6962.
+func HashNode(left [32]byte, right [32]byte) [32]byte {
+	buf := bytes.Buffer{}
+	_ = buf
+	_ = (&buf).WriteByte(NodePrefix)
+	_, _ = (&buf).Write(mkB32Slice(left))
+	_, _ = (&buf).Write(mkB32Slice(right))
+	return sha256.Sum256((&buf).Bytes())
 }
 
 // HashLeaf computes sha256 of 0x00 || data following RFC 6962.
 func HashLeaf(data []byte) [32]byte {
-	h := sha256.New()
-	h.Write([]byte{LeafPrefix})
-	h.Write(data)
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out
+	buf := bytes.Buffer{}
+	_ = buf
+	_ = (&buf).WriteByte(LeafPrefix)
+	_, _ = (&buf).Write(data)
+	return sha256.Sum256((&buf).Bytes())
 }
 
 // ComputeRoot builds a Merkle tree from leaves and returns the root hash.
 // Odd node at a level is PROMOTED unchanged (never duplicated), closing CVE-2012-2459.
 func ComputeRoot(leaves [][32]byte) ([32]byte, error) {
-	n := len(leaves)
+	n := int64(len(leaves))
+	_ = n
 	if n == 0 {
 		return [32]byte{}, ErrEmptyLeaves
 	}
 	if n == 1 {
 		return leaves[0], nil
 	}
-
-	// Work on a copy of the slice
-	current := make([][32]byte, n)
-	copy(current, leaves)
-
-	for len(current) > 1 {
-		var next [][32]byte
-		for i := 0; i < len(current); i += 2 {
-			if i+1 == len(current) {
-				// Promote odd node unchanged
-				next = append(next, current[i])
+	current := make([][32]byte, 0)
+	_ = current
+	for i := int64(0); i < n; i++ {
+		current = append(current, leaves[i])
+	}
+	for int64(len(current)) > 1 {
+		cur := current
+		_ = cur
+		curLen := int64(len(cur))
+		_ = curLen
+		next := make([][32]byte, 0)
+		_ = next
+		var i int64 = 0
+		_ = i
+		for i < curLen {
+			if i+1 == curLen {
+				next = append(next, cur[i])
 			} else {
-				next = append(next, HashNode(current[i], current[i+1]))
+				next = append(next, HashNode(cur[i], cur[i+1]))
 			}
+			i += 2
 		}
 		current = next
 	}
-
 	return current[0], nil
 }
 
 // GenerateProof computes the Merkle audit path for the leaf at index.
 func GenerateProof(leaves [][32]byte, index int) ([][32]byte, error) {
-	n := len(leaves)
+	n := int64(len(leaves))
+	_ = n
 	if n == 0 {
 		return nil, ErrEmptyLeaves
 	}
-	if index < 0 || index >= n {
+	idx0 := int64(index)
+	_ = idx0
+	if idx0 < 0 || idx0 >= n {
 		return nil, ErrIndexBounds
 	}
 	if n == 1 {
-		return nil, nil // Singleton has empty proof path
+		return nil, nil
 	}
-
-	var proof [][32]byte
-	current := make([][32]byte, n)
-	copy(current, leaves)
-	idx := index
-
-	for len(current) > 1 {
-		var next [][32]byte
-		for i := 0; i < len(current); i += 2 {
-			if i+1 == len(current) {
-				// Odd node promoted unchanged
+	proof := make([][32]byte, 0)
+	_ = proof
+	current := make([][32]byte, 0)
+	_ = current
+	for i := int64(0); i < n; i++ {
+		current = append(current, leaves[i])
+	}
+	idx := idx0
+	_ = idx
+	for int64(len(current)) > 1 {
+		cur := current
+		_ = cur
+		curLen := int64(len(cur))
+		_ = curLen
+		next := make([][32]byte, 0)
+		_ = next
+		var i int64 = 0
+		_ = i
+		for i < curLen {
+			if i+1 == curLen {
 				if i == idx {
-					// Sibling does not exist at this level; nothing added to proof
-					idx = len(next)
+					idx = int64(len(next))
 				}
-				next = append(next, current[i])
+				next = append(next, cur[i])
 			} else {
 				if i == idx {
-					proof = append(proof, current[i+1])
-					idx = len(next)
+					proof = append(proof, cur[i+1])
+					idx = int64(len(next))
 				} else if i+1 == idx {
-					proof = append(proof, current[i])
-					idx = len(next)
+					proof = append(proof, cur[i])
+					idx = int64(len(next))
 				}
-				next = append(next, HashNode(current[i], current[i+1]))
+				next = append(next, HashNode(cur[i], cur[i+1]))
 			}
+			i += 2
 		}
 		current = next
 	}
-
 	return proof, nil
 }
 
 // VerifyProof verifies that leaf belongs to root at given index using proof path.
 func VerifyProof(leaf [32]byte, proof [][32]byte, index int, root [32]byte, totalLeaves int) bool {
-	if totalLeaves <= 0 || index < 0 || index >= totalLeaves {
+	total := int64(totalLeaves)
+	_ = total
+	idx0 := int64(index)
+	_ = idx0
+	proofLen := int64(len(proof))
+	_ = proofLen
+	if total <= 0 || idx0 < 0 || idx0 >= total {
 		return false
 	}
-	if totalLeaves == 1 {
-		return leaf == root && len(proof) == 0
+	if total == 1 {
+		return leaf == root && proofLen == 0
 	}
-
 	current := leaf
-	idx := index
-	levelSize := totalLeaves
-	proofIdx := 0
-
+	_ = current
+	idx := idx0
+	_ = idx
+	levelSize := total
+	_ = levelSize
+	var proofIdx int64 = 0
+	_ = proofIdx
 	for levelSize > 1 {
-		isOdd := (levelSize % 2) == 1
+		isOdd := levelSize%2 == 1
+		_ = isOdd
 		isLast := idx == levelSize-1
-
+		_ = isLast
 		if isOdd && isLast {
-			// Node was promoted without sibling
-			idx = idx / 2
+			idx /= 2
 		} else {
-			if proofIdx >= len(proof) {
+			if proofIdx >= proofLen {
 				return false
 			}
 			sibling := proof[proofIdx]
+			_ = sibling
 			proofIdx++
-
 			if idx%2 == 0 {
 				current = HashNode(current, sibling)
 			} else {
 				current = HashNode(sibling, current)
 			}
-			idx = idx / 2
+			idx /= 2
 		}
-
 		levelSize = (levelSize + 1) / 2
 	}
-
-	if proofIdx != len(proof) {
+	if proofIdx != proofLen {
 		return false
 	}
-
 	return current == root
 }
 
-// StringToHex returns standard 64-character lowercase hex encoding.
+// Bytes32ToHex returns standard 64-character lowercase hex encoding.
 func Bytes32ToHex(b [32]byte) string {
-	return fmt.Sprintf("%x", b[:])
+	return fmt.Sprintf("%x", mkB32Slice(b))
 }

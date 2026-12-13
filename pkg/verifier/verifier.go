@@ -6,21 +6,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"time"
-
 	"github.com/legendrail/gitproof-verify/pkg/attestation"
 	"github.com/legendrail/gitproof-verify/pkg/gitenv"
 	"github.com/legendrail/gitproof-verify/pkg/merklizer"
 	"github.com/legendrail/gitproof-verify/pkg/notarize"
-)
-
-var (
-	ErrMerkleRootMismatch   = errors.New("verifier: computed Merkle root does not match attestation")
-	ErrSignatureInvalid     = errors.New("verifier: author signature verification failed")
-	ErrTimestampInvalid     = errors.New("verifier: timestamp verification failed")
-	ErrCommitMismatch       = errors.New("verifier: repository HEAD does not match attestation commit")
-	ErrMissingAttestation   = errors.New("verifier: attestation record is nil")
-	ErrMissingPublicKey     = errors.New("verifier: missing public key for verification")
+	"time"
 )
 
 // CheckResult represents the outcome of an individual verification gate.
@@ -42,18 +32,42 @@ type VerificationReport struct {
 
 // Verifier executes offline mathematical proofs over Git repositories and attestation records.
 type Verifier struct {
-	GitRunner   gitenv.GitRunner
+	GitRunner    gitenv.GitRunner
 	SkipTSACheck bool
 }
 
+func vfExecAsRunner(arg0 gitenv.ExecRunner) gitenv.GitRunner {
+	return gitenv.GitRunner(arg0)
+}
+func vfB32Slice(arg0 [32]byte) []byte {
+	return arg0[:]
+}
+func vfStdEncoding() *base64.Encoding {
+	return base64.StdEncoding
+}
+func vfRfc3339() string {
+	return time.RFC3339
+}
+
+var ErrMerkleRootMismatch error = errors.New("verifier: computed Merkle root does not match attestation")
+var ErrSignatureInvalid error = errors.New("verifier: author signature verification failed")
+var ErrTimestampInvalid error = errors.New("verifier: timestamp verification failed")
+var ErrCommitMismatch error = errors.New("verifier: repository HEAD does not match attestation commit")
+var ErrMissingAttestation error = errors.New("verifier: attestation record is nil")
+var ErrMissingPublicKey error = errors.New("verifier: missing public key for verification")
+
 // New returns a Verifier instance.
-func New(runner gitenv.GitRunner) *Verifier {
-	if runner == nil {
-		runner = gitenv.ExecRunner{}
-	}
-	return &Verifier{
-		GitRunner: runner,
-	}
+func New(runnerIn gitenv.GitRunner) *Verifier {
+	runner := func() gitenv.GitRunner {
+		if runnerIn == nil {
+			er := gitenv.ExecRunner{}
+			_ = er
+			return vfExecAsRunner(er)
+		}
+		return runnerIn
+	}()
+	_ = runner
+	return &Verifier{GitRunner: runner, SkipTSACheck: false}
 }
 
 // VerifyOffline validates that the attestation record mathematically matches the local Git repository state.
@@ -61,92 +75,73 @@ func (v *Verifier) VerifyOffline(ctx context.Context, repoRoot string, record *a
 	if record == nil {
 		return nil, ErrMissingAttestation
 	}
-
-	report := &VerificationReport{
-		OverallValid: true,
-		CommitHash:   record.Repository.CommitHash,
-		Author:       record.Authorship.AuthorName,
-		SigningKeyID: record.Authorship.SigningKeyID,
-		Timestamp:    record.Authorship.AuthoredTimestamp,
-	}
-
-	// 1. Gate: Verify Ed25519 Author Signature
-	sigCheck := CheckResult{Name: "Author Ed25519 Signature"}
-	if len(pubKey) == 0 {
-		sigCheck.Passed = false
-		sigCheck.Message = "public key not provided"
+	report := &VerificationReport{OverallValid: true, CommitHash: record.Repository.CommitHash, Author: record.Authorship.AuthorName, SigningKeyID: record.Authorship.SigningKeyID, Timestamp: record.Authorship.AuthoredTimestamp, Checks: make([]CheckResult, 0)}
+	_ = report
+	if len(pubKey) == int(0) {
+		sigCheck := CheckResult{Name: "Author Ed25519 Signature", Passed: false, Message: "public key not provided"}
+		_ = sigCheck
 		report.OverallValid = false
 		report.Checks = append(report.Checks, sigCheck)
 		return report, ErrMissingPublicKey
 	}
-
-	valid, err := attestation.VerifyAttestation(record, pubKey)
-	if err != nil || !valid {
-		sigCheck.Passed = false
-		sigCheck.Message = fmt.Sprintf("signature rejected: %v", err)
+	valid, serr := attestation.VerifyAttestation(record, pubKey)
+	_ = valid
+	_ = serr
+	if serr != nil || !valid {
+		sigCheck := CheckResult{Name: "Author Ed25519 Signature", Passed: false, Message: fmt.Sprintf("signature rejected: %v", serr)}
+		_ = sigCheck
 		report.OverallValid = false
 		report.Checks = append(report.Checks, sigCheck)
 		return report, ErrSignatureInvalid
 	}
-	sigCheck.Passed = true
-	sigCheck.Message = fmt.Sprintf("signature valid for key %s", record.Authorship.SigningKeyID)
-	report.Checks = append(report.Checks, sigCheck)
-
-	// 2. Gate: Local Git Merkle Tree Calculation
-	treeCheck := CheckResult{Name: "Git Tree Merkle Integrity"}
-	prov, err := merklizer.ComputeTreeProvenance(ctx, v.GitRunner, repoRoot, record.Repository.CommitHash)
-	if err != nil {
-		treeCheck.Passed = false
-		treeCheck.Message = fmt.Sprintf("failed to compute local tree provenance: %v", err)
+	report.Checks = append(report.Checks, CheckResult{Name: "Author Ed25519 Signature", Passed: true, Message: fmt.Sprintf("signature valid for key %s", record.Authorship.SigningKeyID)})
+	prov, perr := merklizer.ComputeTreeProvenance(ctx, v.GitRunner, repoRoot, record.Repository.CommitHash)
+	_ = prov
+	_ = perr
+	if perr != nil {
+		treeCheck := CheckResult{Name: "Git Tree Merkle Integrity", Passed: false, Message: fmt.Sprintf("failed to compute local tree provenance: %v", perr)}
+		_ = treeCheck
 		report.OverallValid = false
 		report.Checks = append(report.Checks, treeCheck)
-		return report, fmt.Errorf("verifier: git tree computation failed: %w", err)
+		return report, fmt.Errorf("verifier: git tree computation failed: %w", perr)
 	}
-
 	computedOverallHex := merklizer.Bytes32ToHex(prov.OverallMerkleRoot)
+	_ = computedOverallHex
 	computedTreeHex := merklizer.Bytes32ToHex(prov.TreeMerkleRoot)
-
+	_ = computedTreeHex
 	if computedOverallHex != record.Repository.OverallMerkleRoot || computedTreeHex != record.Repository.TreeMerkleRoot {
-		treeCheck.Passed = false
-		treeCheck.Message = fmt.Sprintf("Merkle root mismatch: expected overall %s, computed %s", record.Repository.OverallMerkleRoot, computedOverallHex)
+		treeCheck := CheckResult{Name: "Git Tree Merkle Integrity", Passed: false, Message: fmt.Sprintf("Merkle root mismatch: expected overall %s, computed %s", record.Repository.OverallMerkleRoot, computedOverallHex)}
+		_ = treeCheck
 		report.OverallValid = false
 		report.Checks = append(report.Checks, treeCheck)
 		return report, ErrMerkleRootMismatch
 	}
-	treeCheck.Passed = true
-	treeCheck.Message = fmt.Sprintf("Merkle root matched: %s", computedOverallHex)
-	report.Checks = append(report.Checks, treeCheck)
-
-	// 3. Gate: RFC 3161 Timestamp Verification (if present and not skipped)
-	tsCheck := CheckResult{Name: "RFC 3161 Notarization Token"}
+	report.Checks = append(report.Checks, CheckResult{Name: "Git Tree Merkle Integrity", Passed: true, Message: fmt.Sprintf("Merkle root matched: %s", computedOverallHex)})
 	if record.Notarization.RFC3161TokenBase64 != "" && !v.SkipTSACheck {
-		tokenDER, err := base64.StdEncoding.DecodeString(record.Notarization.RFC3161TokenBase64)
-		if err != nil {
-			tsCheck.Passed = false
-			tsCheck.Message = fmt.Sprintf("invalid base64 token: %v", err)
+		tokenDER, derr := vfStdEncoding().DecodeString(record.Notarization.RFC3161TokenBase64)
+		_ = tokenDER
+		_ = derr
+		if derr != nil {
+			tsCheck := CheckResult{Name: "RFC 3161 Notarization Token", Passed: false, Message: fmt.Sprintf("invalid base64 token: %v", derr)}
+			_ = tsCheck
 			report.OverallValid = false
 			report.Checks = append(report.Checks, tsCheck)
 			return report, ErrTimestampInvalid
 		}
-
-		signingTime, err := notarize.Verify(tokenDER, prov.OverallMerkleRoot[:])
-		if err != nil {
-			tsCheck.Passed = false
-			tsCheck.Message = fmt.Sprintf("timestamp verification rejected: %v", err)
+		signingTime, verr := notarize.Verify(tokenDER, vfB32Slice(prov.OverallMerkleRoot))
+		_ = signingTime
+		_ = verr
+		if verr != nil {
+			tsCheck := CheckResult{Name: "RFC 3161 Notarization Token", Passed: false, Message: fmt.Sprintf("timestamp verification rejected: %v", verr)}
+			_ = tsCheck
 			report.OverallValid = false
 			report.Checks = append(report.Checks, tsCheck)
 			return report, ErrTimestampInvalid
 		}
-
-		tsCheck.Passed = true
-		tsCheck.Message = fmt.Sprintf("timestamp verified at %s by %s", signingTime.Format(time.RFC3339), record.Notarization.TSAAuthority)
 		report.Timestamp = signingTime
-		report.Checks = append(report.Checks, tsCheck)
+		report.Checks = append(report.Checks, CheckResult{Name: "RFC 3161 Notarization Token", Passed: true, Message: fmt.Sprintf("timestamp verified at %s by %s", signingTime.Format(vfRfc3339()), record.Notarization.TSAAuthority)})
 	} else {
-		tsCheck.Passed = true
-		tsCheck.Message = "TSA token skipped or unanchored (local-only proof)"
-		report.Checks = append(report.Checks, tsCheck)
+		report.Checks = append(report.Checks, CheckResult{Name: "RFC 3161 Notarization Token", Passed: true, Message: "TSA token skipped or unanchored (local-only proof)"})
 	}
-
 	return report, nil
 }

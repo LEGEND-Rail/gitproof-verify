@@ -10,20 +10,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/digitorus/timestamp"
 	"io"
 	"math/big"
 	"net/http"
 	"time"
-
-	"github.com/digitorus/timestamp"
-)
-
-var (
-	ErrEmptyPayload        = errors.New("notarize: cannot timestamp empty payload")
-	ErrInvalidStatus       = errors.New("notarize: invalid HTTP status from TSA server")
-	ErrDigestMismatch      = errors.New("notarize: token does not match payload digest")
-	ErrNoSignerCertificate = errors.New("notarize: token carries no signer certificate")
-	ErrNonceMismatch       = errors.New("notarize: token nonce does not match request")
 )
 
 // TimestampResult contains the RFC 3161 timestamp response.
@@ -46,113 +37,181 @@ type Config struct {
 	Timeout   time.Duration
 	Client    *http.Client
 }
-
 type httpTimestamper struct {
 	url       string
 	authority string
 	client    *http.Client
 }
 
-// New returns an HTTP Timestamper configured for the specified TSA endpoint.
-func New(cfg Config) Timestamper {
-	client := cfg.Client
-	if client == nil {
-		to := cfg.Timeout
-		if to == 0 {
-			to = 10 * time.Second
-		}
-		client = &http.Client{Timeout: to}
-	}
-	auth := cfg.Authority
-	if auth == "" {
-		auth = cfg.URL
-	}
-	return &httpTimestamper{
-		url:       cfg.URL,
-		authority: auth,
-		client:    client,
-	}
+// MockTimestamper provides deterministic responses for offline tests.
+type MockTimestamper struct {
+	FixedTime time.Time
+	Authority string
+	Err       error
 }
 
-// Timestamp requests an RFC 3161 timestamp token over the provided payload.
-func (h *httpTimestamper) Timestamp(ctx context.Context, payload []byte) (*TimestampResult, error) {
-	if len(payload) == 0 {
-		return nil, ErrEmptyPayload
-	}
+func nzI64OfDuration(arg0 time.Duration) int64 {
+	return int64(arg0)
+}
+func nzDurationOfI64(arg0 int64) time.Duration {
+	return time.Duration(arg0)
+}
+func nzSecond() time.Duration {
+	return time.Second
+}
+func nzHttpAsTimestamper(arg0 *httpTimestamper) Timestamper {
+	return Timestamper(arg0)
+}
+func nzRandReader() io.Reader {
+	return rand.Reader
+}
+func nzUint(arg0 int64) uint {
+	return uint(arg0)
+}
+func nzSha256Hash() crypto.Hash {
+	return crypto.SHA256
+}
+func nzMethodPost() string {
+	return http.MethodPost
+}
+func nzStatusOk() int {
+	return http.StatusOK
+}
+func nzB32Slice(arg0 [32]byte) []byte {
+	return arg0[:]
+}
+func nzStdEncoding() *base64.Encoding {
+	return base64.StdEncoding
+}
+func nzRfc3339() string {
+	return time.RFC3339
+}
+func nzUtcLoc() *time.Location {
+	return time.UTC
+}
+func nzStrBytes(arg0 string) []byte {
+	return []byte(arg0)
+}
+func nzExtKeyUsageTs() x509.ExtKeyUsage {
+	return x509.ExtKeyUsageTimeStamping
+}
 
-	nonce, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, fmt.Errorf("notarize: nonce generation failed: %w", err)
-	}
+var ErrEmptyPayload error = errors.New("notarize: cannot timestamp empty payload")
+var ErrInvalidStatus error = errors.New("notarize: invalid HTTP status from TSA server")
+var ErrDigestMismatch error = errors.New("notarize: token does not match payload digest")
+var ErrNoSignerCertificate error = errors.New("notarize: token carries no signer certificate")
+var ErrNonceMismatch error = errors.New("notarize: token nonce does not match request")
 
-	reqBytes, err := timestamp.CreateRequest(bytes.NewReader(payload), &timestamp.RequestOptions{
-		Hash:         crypto.SHA256,
-		Certificates: true,
-		Nonce:        nonce,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("notarize: failed to create timestamp request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(reqBytes))
-	if err != nil {
-		return nil, fmt.Errorf("notarize: failed to build HTTP request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/timestamp-query")
-	req.Header.Set("Accept", "application/timestamp-reply")
-
-	resp, err := h.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("notarize: TSA request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: HTTP %d", ErrInvalidStatus, resp.StatusCode)
-	}
-
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, fmt.Errorf("notarize: failed to read TSA response: %w", err)
-	}
-
-	ts, err := ParseVerified(respBytes, payload)
-	if err != nil {
-		return nil, fmt.Errorf("notarize: response verification failed: %w", err)
-	}
-
-	if ts.Nonce == nil || ts.Nonce.Cmp(nonce) != 0 {
-		return nil, fmt.Errorf("notarize: %w", ErrNonceMismatch)
-	}
-
-	return &TimestampResult{
-		RawTokenDER: respBytes,
-		Base64Token: base64.StdEncoding.EncodeToString(respBytes),
-		Time:        ts.Time.UTC(),
-		Authority:   h.authority,
-	}, nil
+// New returns an HTTP Timestamper configured for the specified TSA endpoint.
+func New(cfg Config) Timestamper {
+	client := func() *http.Client {
+		if cfg.Client == nil {
+			toDur := func() time.Duration {
+				if nzI64OfDuration(cfg.Timeout) == 0 {
+					return nzDurationOfI64(10 * nzI64OfDuration(nzSecond()))
+				}
+				return cfg.Timeout
+			}()
+			_ = toDur
+			return &http.Client{Timeout: toDur}
+		}
+		return cfg.Client
+	}()
+	_ = client
+	auth := func() string {
+		if cfg.Authority == "" {
+			return cfg.URL
+		}
+		return cfg.Authority
+	}()
+	_ = auth
+	return nzHttpAsTimestamper(&httpTimestamper{url: cfg.URL, authority: auth, client: client})
 }
 
 // ParseVerified parses a raw RFC 3161 response, checks the signature against the embedded certificate,
 // and confirms that the message imprint matches SHA-256(payload).
-func ParseVerified(token, payload []byte) (*timestamp.Timestamp, error) {
+func ParseVerified(token []byte, payload []byte) (*timestamp.Timestamp, error) {
 	ts, err := timestamp.ParseResponse(token)
+	_ = ts
+	_ = err
 	if err != nil {
 		return nil, fmt.Errorf("notarize: parse token: %w", err)
 	}
-	if len(ts.Certificates) == 0 {
+	if int64(len(ts.Certificates)) == 0 {
 		return nil, ErrNoSignerCertificate
 	}
 	sum := sha256.Sum256(payload)
-	if !bytes.Equal(ts.HashedMessage, sum[:]) {
+	_ = sum
+	if !bytes.Equal(ts.HashedMessage, nzB32Slice(sum)) {
 		return nil, ErrDigestMismatch
 	}
 	return ts, nil
 }
 
+// Timestamp requests an RFC 3161 timestamp token over the provided payload.
+func (h *httpTimestamper) Timestamp(ctx context.Context, payload []byte) (*TimestampResult, error) {
+	if int64(len(payload)) == 0 {
+		return nil, ErrEmptyPayload
+	}
+	maxNonce := big.NewInt(0).Lsh(big.NewInt(1), nzUint(128))
+	_ = maxNonce
+	nonce, nerr := rand.Int(nzRandReader(), maxNonce)
+	_ = nonce
+	_ = nerr
+	if nerr != nil {
+		return nil, fmt.Errorf("notarize: nonce generation failed: %w", nerr)
+	}
+	opts := timestamp.RequestOptions{Hash: nzSha256Hash(), Certificates: true, Nonce: nonce}
+	_ = opts
+	reqBytes, cerr := timestamp.CreateRequest(bytes.NewReader(payload), &opts)
+	_ = reqBytes
+	_ = cerr
+	if cerr != nil {
+		return nil, fmt.Errorf("notarize: failed to create timestamp request: %w", cerr)
+	}
+	req, rerr := http.NewRequestWithContext(ctx, nzMethodPost(), h.url, bytes.NewReader(reqBytes))
+	_ = req
+	_ = rerr
+	if rerr != nil {
+		return nil, fmt.Errorf("notarize: failed to build HTTP request: %w", rerr)
+	}
+	req.Header.Set("Content-Type", "application/timestamp-query")
+	req.Header.Set("Accept", "application/timestamp-reply")
+	resp, derr := h.client.Do(req)
+	_ = resp
+	_ = derr
+	if derr != nil {
+		return nil, fmt.Errorf("notarize: TSA request failed: %w", derr)
+	}
+	defer func() {
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode != nzStatusOk() {
+		return nil, fmt.Errorf("%w: HTTP %d", ErrInvalidStatus, resp.StatusCode)
+	}
+	respBytes, berr := io.ReadAll(io.LimitReader(resp.Body, 1048576))
+	_ = respBytes
+	_ = berr
+	if berr != nil {
+		return nil, fmt.Errorf("notarize: failed to read TSA response: %w", berr)
+	}
+	ts, perr := ParseVerified(respBytes, payload)
+	_ = ts
+	_ = perr
+	if perr != nil {
+		return nil, fmt.Errorf("notarize: response verification failed: %w", perr)
+	}
+	if ts.Nonce == nil || ts.Nonce.Cmp(nonce) != int(0) {
+		return nil, fmt.Errorf("notarize: %w", ErrNonceMismatch)
+	}
+	return &TimestampResult{RawTokenDER: respBytes, Base64Token: nzStdEncoding().EncodeToString(respBytes), Time: ts.Time.UTC(), Authority: h.authority}, nil
+}
+
 // Verify validates a retained RFC 3161 token against the original payload bytes.
-func Verify(token, payload []byte) (time.Time, error) {
+func Verify(token []byte, payload []byte) (time.Time, error) {
 	ts, err := ParseVerified(token, payload)
+	_ = ts
+	_ = err
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -164,50 +223,44 @@ func Verify(token, payload []byte) (time.Time, error) {
 // preventing false failures 5-10 years later when the TSA leaf cert expires.
 func VerifyTSAAtGenTime(signerCert *x509.Certificate, intermediates []*x509.Certificate, roots *x509.CertPool, genTime time.Time) error {
 	interPool := x509.NewCertPool()
-	for _, ic := range intermediates {
-		interPool.AddCert(ic)
+	_ = interPool
+	for i, _hi1 := 0, len(intermediates); i < _hi1; i++ {
+		interPool.AddCert(intermediates[i])
 	}
-
-	opts := x509.VerifyOptions{
-		Roots:         roots,
-		Intermediates: interPool,
-		CurrentTime:   genTime.UTC(), // Critical: verify validity at time of signing, not time.Now()
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping},
-	}
-
-	if _, err := signerCert.Verify(opts); err != nil {
-		return fmt.Errorf("TSA certificate chain invalid at genTime (%s): %w", genTime.UTC().Format(time.RFC3339), err)
+	usages := make([]x509.ExtKeyUsage, 0)
+	_ = usages
+	usages = append(usages, nzExtKeyUsageTs())
+	opts := x509.VerifyOptions{Roots: roots, Intermediates: interPool, CurrentTime: genTime.UTC(), KeyUsages: usages}
+	_ = opts
+	_, err := signerCert.Verify(opts)
+	_ = err
+	if err != nil {
+		return fmt.Errorf("TSA certificate chain invalid at genTime (%s): %w", genTime.UTC().Format(nzRfc3339()), err)
 	}
 	return nil
 }
-
-// MockTimestamper provides deterministic responses for offline tests.
-type MockTimestamper struct {
-	FixedTime time.Time
-	Authority string
-	Err       error
-}
-
-func (m *MockTimestamper) Timestamp(_ context.Context, payload []byte) (*TimestampResult, error) {
+func (m *MockTimestamper) Timestamp(ctx context.Context, payload []byte) (*TimestampResult, error) {
 	if m.Err != nil {
 		return nil, m.Err
 	}
-	if len(payload) == 0 {
+	if int64(len(payload)) == 0 {
 		return nil, ErrEmptyPayload
 	}
-	t := m.FixedTime
-	if t.IsZero() {
-		t = time.Date(2026, 10, 14, 21, 30, 0, 0, time.UTC)
-	}
-	auth := m.Authority
-	if auth == "" {
-		auth = "Mock TSA Authority"
-	}
-	dummyDER := []byte("MOCK_RFC3161_TST_DER_BYTES")
-	return &TimestampResult{
-		RawTokenDER: dummyDER,
-		Base64Token: base64.StdEncoding.EncodeToString(dummyDER),
-		Time:        t,
-		Authority:   auth,
-	}, nil
+	t := func() time.Time {
+		if m.FixedTime.IsZero() {
+			return time.Date(int(2026), time.Month(10), int(14), int(21), int(30), int(0), int(0), nzUtcLoc())
+		}
+		return m.FixedTime
+	}()
+	_ = t
+	auth := func() string {
+		if m.Authority == "" {
+			return "Mock TSA Authority"
+		}
+		return m.Authority
+	}()
+	_ = auth
+	dummyDER := nzStrBytes("MOCK_RFC3161_TST_DER_BYTES")
+	_ = dummyDER
+	return &TimestampResult{RawTokenDER: dummyDER, Base64Token: nzStdEncoding().EncodeToString(dummyDER), Time: t, Authority: auth}, nil
 }
