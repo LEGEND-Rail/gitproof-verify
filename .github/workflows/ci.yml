@@ -90,7 +90,7 @@ jobs:
               SEALED_SHA="$(jq -r .repository.commit_hash .gitproof/proof.json)"
               git worktree add --detach /tmp/sealed-tree "$SEALED_SHA"
               mkdir -p /tmp/sealed-tree/.gitproof
-              cp .gitproof/proof.json /tmp/sealed-tree/.gitproof/proof.json
+              cp -a .gitproof/. /tmp/sealed-tree/.gitproof/
               ./bin/gproof-verify --dir=/tmp/sealed-tree'
           if pgrep -a firecracker; then
             echo "FATAL: leaked firecracker process detected"
