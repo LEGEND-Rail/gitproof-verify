@@ -5,26 +5,85 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
   test:
-    name: Test & Verify
-    runs-on: [self-hosted, gitproof-ci]
+    name: Test & Verify (Alpine 3.21 Firecracker /dev/kvm MicroVM)
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Run Tests
-        run: |
-          go test -v -race -covermode=atomic ./...
+      - name: Setup Go Toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
-      - name: Build Binary
+      - name: Build Alpine Linux 3.21.3 Golden Rootfs & fc-compose
         run: |
-          mkdir -p bin
-          go build -trimpath -o ./bin/gproof-verify ./cmd/gproof-verify
+          set -euo pipefail
+          [ -c /dev/kvm ] || { echo "FATAL: /dev/kvm device not available"; exit 1; }
+          sudo chmod 666 /dev/kvm
+          sudo sysctl -w net.ipv4.ip_forward=1
+          mkdir -p /tmp/fc-e2e/{bin,kernel,golden,work,rootfs/sbin,rootfs/proc,rootfs/dev,rootfs/sys,rootfs/run,rootfs/tmp,rootfs/scratch,rootfs/usr/local,rootfs/opt/fc-toolchain/gomodcache}
 
-      - name: Verify Self Attestation
+          curl -fsSL -o /tmp/fc-e2e/fc.tgz \
+            https://github.com/firecracker-microvm/firecracker/releases/download/v1.19.0/firecracker-v1.19.0-x86_64.tgz
+          echo "400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a  /tmp/fc-e2e/fc.tgz" | sha256sum -c -
+          tar -xzf /tmp/fc-e2e/fc.tgz -C /tmp/fc-e2e/bin --strip-components=1
+          mv /tmp/fc-e2e/bin/firecracker-v1.19.0-x86_64 /tmp/fc-e2e/bin/firecracker
+          chmod +x /tmp/fc-e2e/bin/firecracker
+
+          curl -fsSL -o /tmp/fc-e2e/kernel/vmlinux \
+            https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/v1.11/x86_64/vmlinux-6.1.102
+
+          curl -fsSL https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz \
+            | sudo tar -C /tmp/fc-e2e/rootfs -xz
+          sudo cp /etc/resolv.conf /tmp/fc-e2e/rootfs/etc/resolv.conf
+          sudo chroot /tmp/fc-e2e/rootfs /sbin/apk add --no-cache bash git make curl ca-certificates gcc musl-dev gcompat libc6-compat
+          sudo rm -f /tmp/fc-e2e/rootfs/etc/resolv.conf
+          sudo ln -sf /run/resolv.conf /tmp/fc-e2e/rootfs/etc/resolv.conf
+          printf '[safe]\n\tdirectory = *\n' | sudo tee /tmp/fc-e2e/rootfs/etc/gitconfig >/dev/null
+
+          sudo cp -a "$(go env GOROOT)" /tmp/fc-e2e/rootfs/usr/local/go
+          sudo env PATH="$(go env GOROOT)/bin:$PATH" GOPATH=/tmp/fc-gopath GOMODCACHE=/tmp/fc-e2e/rootfs/opt/fc-toolchain/gomodcache go mod download
+
+          git clone --depth 1 https://github.com/jgrant27/fc-compose.git /tmp/fc-compose-src
+          (
+            cd /tmp/fc-compose-src
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/fc-e2e/bin/fc-init ./cmd/fc-guest-init
+            go build -o /tmp/fc-e2e/bin/fc-compose ./cmd/fc-compose
+          )
+          sudo install -m 0755 /tmp/fc-e2e/bin/fc-init /tmp/fc-e2e/rootfs/sbin/fc-init
+
+          truncate -s 1536M /tmp/fc-e2e/golden/gh-runner.ext4
+          sudo mkfs.ext4 -F -q -d /tmp/fc-e2e/rootfs /tmp/fc-e2e/golden/gh-runner.ext4
+
+      - name: Run Tests, Build & Self-Attestation Inside Ephemeral Alpine 3.21 Firecracker MicroVM
         run: |
-          ./bin/gproof-verify --dir=.
+          set -euo pipefail
+          sudo /tmp/fc-e2e/bin/fc-compose ci-exec \
+            -slot 1 \
+            -job-id "${GITHUB_RUN_ID}" \
+            -repo "${GITHUB_REPOSITORY}" \
+            -fc-bin /tmp/fc-e2e/bin/firecracker \
+            -kernel-path /tmp/fc-e2e/kernel/vmlinux \
+            -golden-dir /tmp/fc-e2e/golden \
+            -build-dir /tmp/fc-e2e/work \
+            -workspace "${GITHUB_WORKSPACE}" \
+            -vcpu 2 \
+            -mem-mib 3072 \
+            -cmd 'set -euo pipefail
+              grep -q "^3\.21" /etc/alpine-release
+              test ! -e "$HOME/.aws/credentials"
+              go test -v -race -covermode=atomic ./...
+              mkdir -p bin
+              go build -trimpath -o ./bin/gproof-verify ./cmd/gproof-verify
+              ./bin/gproof-verify --dir=.'
+          if pgrep -a firecracker; then
+            echo "FATAL: leaked firecracker process detected"
+            exit 1
+          fi
