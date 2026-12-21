@@ -17,7 +17,7 @@ permissions:
 jobs:
   release:
     name: Build Multi-Arch & Publish Release
-    runs-on: [self-hosted, legend-ci]
+    runs-on: [self-hosted, gitproof-ci]
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
