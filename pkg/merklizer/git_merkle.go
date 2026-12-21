@@ -56,9 +56,9 @@ func ComputeGitFileLeaf(mode string, objectType string, objectHash string, path 
 	_, _ = (&buf).WriteString(objectHash)
 	_ = (&buf).WriteByte(nul)
 	_, _ = (&buf).WriteString(path)
-	inner := (&buf).Bytes()
+	inner := sha256.Sum256((&buf).Bytes())
 	_ = inner
-	leafHash := HashLeaf(inner)
+	leafHash := HashLeaf(gmB32Slice(inner))
 	_ = leafHash
 	return GitFileLeaf{Mode: mode, Type: objectType, Object: objectHash, Path: path, LeafHash: leafHash}
 }

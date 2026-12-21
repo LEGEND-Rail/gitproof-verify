@@ -87,11 +87,7 @@ jobs:
               go test -v -race -covermode=atomic ./...
               mkdir -p bin
               go build -trimpath -o ./bin/gproof-verify ./cmd/gproof-verify
-              SEALED_SHA="$(jq -r .repository.commit_hash .gitproof/proof.json)"
-              git worktree add --detach /tmp/sealed-tree "$SEALED_SHA"
-              mkdir -p /tmp/sealed-tree/.gitproof
-              cp -a .gitproof/. /tmp/sealed-tree/.gitproof/
-              ./bin/gproof-verify --dir=/tmp/sealed-tree'
+              ./bin/gproof-verify --dir=.'
           if pgrep -a firecracker; then
             echo "FATAL: leaked firecracker process detected"
             exit 1

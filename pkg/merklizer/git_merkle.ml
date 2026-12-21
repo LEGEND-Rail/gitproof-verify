@@ -57,8 +57,8 @@ let compute_git_file_leaf (mode : string) (object_type : string) (object_hash : 
   let (_, _) = gm_buf_write_string (addr buf) object_hash in
   let _ = gm_buf_write_byte (addr buf) nul in
   let (_, _) = gm_buf_write_string (addr buf) path in
-  let inner = gm_buf_bytes (addr buf) in
-  let leaf_hash = gm_hash_leaf inner in
+  let inner = gm_sha256_sum (gm_buf_bytes (addr buf)) in
+  let leaf_hash = gm_hash_leaf (gm_b32_slice inner) in
   {
     mode = mode;
     type_ = object_type;
