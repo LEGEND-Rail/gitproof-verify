@@ -53,7 +53,7 @@ jobs:
           sudo ln -sf /usr/local/go/bin/go /tmp/fc-e2e/rootfs/usr/local/bin/go
           sudo ln -sf /usr/local/go/bin/gofmt /tmp/fc-e2e/rootfs/usr/local/bin/gofmt
           [ -e /tmp/fc-e2e/rootfs/lib64/ld-linux-x86-64.so.2 ] || sudo ln -sf /lib/ld-linux-x86-64.so.2 /tmp/fc-e2e/rootfs/lib64/ld-linux-x86-64.so.2
-          sudo chroot /tmp/fc-e2e/rootfs /usr/local/bin/go version
+          sudo chroot /tmp/fc-e2e/rootfs /usr/bin/env GOROOT=/usr/local/go /usr/local/bin/go version
           sudo env PATH="$(go env GOROOT)/bin:$PATH" GOPATH=/tmp/fc-gopath GOMODCACHE=/tmp/fc-e2e/rootfs/opt/fc-toolchain/gomodcache go mod download
 
           git clone --depth 1 https://github.com/jgrant27/fc-compose.git /tmp/fc-compose-src
