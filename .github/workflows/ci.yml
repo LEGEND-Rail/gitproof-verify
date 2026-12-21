@@ -43,7 +43,7 @@ jobs:
           curl -fsSL https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz \
             | sudo tar -C /tmp/fc-e2e/rootfs -xz
           sudo cp /etc/resolv.conf /tmp/fc-e2e/rootfs/etc/resolv.conf
-          sudo chroot /tmp/fc-e2e/rootfs /sbin/apk add --no-cache bash git make curl ca-certificates gcc musl-dev gcompat libc6-compat
+          sudo chroot /tmp/fc-e2e/rootfs /sbin/apk add --no-cache bash git make curl jq ca-certificates gcc musl-dev gcompat libc6-compat
           sudo rm -f /tmp/fc-e2e/rootfs/etc/resolv.conf
           sudo ln -sf /run/resolv.conf /tmp/fc-e2e/rootfs/etc/resolv.conf
           printf '[safe]\n\tdirectory = *\n' | sudo tee /tmp/fc-e2e/rootfs/etc/gitconfig >/dev/null
@@ -87,7 +87,11 @@ jobs:
               go test -v -race -covermode=atomic ./...
               mkdir -p bin
               go build -trimpath -o ./bin/gproof-verify ./cmd/gproof-verify
-              ./bin/gproof-verify --dir=.'
+              SEALED_SHA="$(jq -r .repository.commit_hash .gitproof/proof.json)"
+              git worktree add --detach /tmp/sealed-tree "$SEALED_SHA"
+              mkdir -p /tmp/sealed-tree/.gitproof
+              cp .gitproof/proof.json /tmp/sealed-tree/.gitproof/proof.json
+              ./bin/gproof-verify --dir=/tmp/sealed-tree'
           if pgrep -a firecracker; then
             echo "FATAL: leaked firecracker process detected"
             exit 1
