@@ -10,7 +10,7 @@ on:
 jobs:
   test:
     name: Test & Verify (Alpine 3.21 Firecracker /dev/kvm MicroVM)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.FC_RUNNER_MODE == 'aws-spot' && '["self-hosted","fc-aws-spot"]' || vars.FC_RUNNER_MODE == 'local-fc' && '["self-hosted","fc-local"]' || '["ubuntu-24.04"]') }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
